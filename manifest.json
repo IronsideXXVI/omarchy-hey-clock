@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "id": "ironsidexxvi.hey-clock",
+  "name": "HEY Clock",
+  "version": "1.0.0",
+  "author": "IronsideXXVI",
+  "license": "MIT",
+  "description": "Omarchy clock and calendar popup that circles dates with circled events on your HEY Calendar",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.clock"
+  },
+  "barWidget": {
+    "displayName": "HEY Clock",
+    "description": "Date/time label with a calendar popup that circles dates from your HEY Calendar",
+    "category": "Time",
+    "aliases": [
+      "clock",
+      "calendar",
+      "hey-clock",
+      "hey-calendar"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "center",
+    "defaults": {
+      "circleStyle": "handdrawn",
+      "circleColor": "accent",
+      "openAction": "app",
+      "liveUpdates": true
+    },
+    "schema": [
+      {
+        "key": "circleStyle",
+        "type": "enum",
+        "label": "Circle style",
+        "options": [
+          "handdrawn",
+          "ring"
+        ],
+        "defaultValue": "handdrawn",
+        "description": "Draw a hand-drawn HEY pen loop or a crisp geometric ring around circled dates."
+      },
+      {
+        "key": "circleColor",
+        "type": "enum",
+        "label": "Circle color",
+        "options": [
+          "accent",
+          "hey-red",
+          "calendar"
+        ],
+        "defaultValue": "accent",
+        "description": "Color circles with your Omarchy theme accent, HEY marker red, or the event's HEY calendar color."
+      },
+      {
+        "key": "openAction",
+        "type": "enum",
+        "label": "Click event date",
+        "options": [
+          "app",
+          "browser",
+          "none"
+        ],
+        "defaultValue": "app",
+        "description": "Open a clicked event date in the HEY web app, default browser, or keep the calendar read-only."
+      },
+      {
+        "key": "liveUpdates",
+        "type": "boolean",
+        "label": "Live HEY sync",
+        "defaultValue": true,
+        "description": "Stay connected to HEY via hey watch so circled dates update automatically."
+      }
+    ]
+  }
+}

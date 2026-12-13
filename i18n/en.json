@@ -1,0 +1,14 @@
+{
+  "hey.allDay": "All day",
+  "hey.circled": "Circled on HEY Calendar",
+  "hey.clickToOpen": "Click to open in HEY Calendar",
+  "hey.moreEvents": {
+    "one": "+%1 more event",
+    "other": "+%1 more events"
+  },
+  "hey.notInstalled": "Install the HEY CLI to circle HEY Calendar dates",
+  "hey.notSignedIn": "Run \"hey auth login\" to sync HEY Calendar circles",
+  "hey.syncError": "HEY Calendar sync paused",
+  "hey.untitled": "Untitled event",
+  "hey.refresh": "Refresh HEY Calendar circles"
+}
