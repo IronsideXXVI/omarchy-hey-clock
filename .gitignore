@@ -1,3 +1,4 @@
 *.png
+!preview.png
 .DS_Store
 node_modules/
