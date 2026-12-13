@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Draws a HEY-style pen circle (or crisp geometric ring) tightly around a
 // day numeral inside the 52x34 calendar cell, leaving room for Today's outer
@@ -12,7 +13,7 @@ Item {
   property bool hovered: false
   property int dayNumber: 1
   property string circleStyle: "handdrawn"
-  property color strokeColor: Color.accent
+  property color strokeColor: Commons.Color.accent
 
   readonly property real targetOpacity: !active ? 0 : (inMonth ? (hovered ? 1.0 : 0.92) : 0.24)
 
