@@ -10,7 +10,7 @@ An Omarchy shell plugin (`clonedFrom: omarchy.clock`) that circles dates on Omar
 - **Crossed-`X` circle for Circled events**: Draws a crisp round circle with symmetric crossed `X` tips at the top (or a plain geometric ring) around any date with a Circled HEY event.
 - **Subtle dot for regular events**: Marks days with non-circled HEY events using a quiet dot beneath the date numeral so regular events never compete with circled dates.
 - **Live sync via `hey watch`**: Automatically updates indicators when events change in HEY, with a shared per-shell service, week-level caching across monitors, and background revalidation for async external calendar subscriptions.
-- **Hover details & quick open**: Hover any day with events to see localized start times and titles (with Circled events listed first and marked with `◎`); click to open that day in HEY Calendar.
+- **Hover details & quick open**: Hover any day with events to see localized start times and titles (with Circled events listed first and marked with `◎`); click any date to open that day in HEY Calendar.
 - **Theme & language aware**: Follows your Omarchy theme accent and language live.
 
 ## Requirements
@@ -45,7 +45,7 @@ Configured in `~/.config/omarchy/shell.json` under the `ironsidexxvi.hey-clock` 
 | --- | --- | --- | --- |
 | `circleStyle` | `"handdrawn"`, `"ring"` | `"handdrawn"` | Hand-drawn pen loop or crisp geometric ring |
 | `circleColor` | `"accent"`, `"hey-red"`, `"calendar"` | `"accent"` | Omarchy theme accent, HEY marker red, or event's HEY calendar color |
-| `openAction` | `"app"`, `"browser"`, `"none"` | `"app"` | What happens when clicking a circled date |
+| `openAction` | `"app"`, `"browser"`, `"none"` | `"app"` | What happens when clicking any date |
 | `liveUpdates` | `true`, `false` | `true` | Stay subscribed to HEY calendar changes via `hey watch` |
 
 ## Keyboard Shortcuts (Calendar Open)

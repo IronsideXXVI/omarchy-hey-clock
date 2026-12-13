@@ -686,7 +686,7 @@ Panel {
                       readonly property bool hasEvents: dayEvents.length > 0
                       readonly property bool isCircled: HeyModel.hasCircledEvent(dayEvents)
                       readonly property color ringColor: root.circleColorFor(dayEvents)
-                      readonly property bool clickable: hasEvents && root.openAction !== "none"
+                      readonly property bool clickable: root.openAction !== "none"
 
                       width: root.cellWidth
                       height: root.cellHeight

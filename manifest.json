@@ -62,14 +62,14 @@
       {
         "key": "openAction",
         "type": "enum",
-        "label": "Click event date",
+        "label": "Click date",
         "options": [
           "app",
           "browser",
           "none"
         ],
         "defaultValue": "app",
-        "description": "Open a clicked event date in the HEY web app, default browser, or keep the calendar read-only."
+        "description": "Open any clicked date in the HEY web app, default browser, or keep the calendar read-only."
       },
       {
         "key": "liveUpdates",
