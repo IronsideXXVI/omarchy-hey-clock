@@ -3,7 +3,14 @@
 // Unit tested under Node (tests/hey-model.test.js) and imported by QML.
 
 var MS_PER_DAY = 86400000
-var MAX_JSON_BYTES = 2 * 1024 * 1024
+var MAX_JSON_BYTES = 1024 * 1024
+var MAX_WEEK_STDOUT_BYTES = MAX_JSON_BYTES
+var MAX_PROBE_STDOUT_BYTES = 64 * 1024
+var MAX_STDERR_BYTES = 16 * 1024
+var MAX_WATCH_LINE_BYTES = 64 * 1024
+var MAX_WATCH_WINDOW_BYTES = 256 * 1024
+var MAX_WATCH_STDERR_LINE_BYTES = 4 * 1024
+var MAX_WATCH_STDERR_WINDOW_BYTES = 16 * 1024
 var MAX_EVENTS_PER_WEEK = 500
 var MAX_TITLE_CHARS = 140
 var MAX_CALENDAR_NAME_CHARS = 80
@@ -96,9 +103,81 @@ function safeDisplayText(value, maxChars) {
   return neutralizeMarkup(cleanText(value, maxChars))
 }
 
+// Count UTF-8 byte length of a JS string without Node-only APIs so QML and
+// Node share identical stream byte accounting.
+function utf8ByteLength(value) {
+  var text = String(value === undefined || value === null ? "" : value)
+  var bytes = 0
+  for (var i = 0; i < text.length; i++) {
+    var code = text.charCodeAt(i)
+    if (code <= 0x7F) {
+      bytes += 1
+    } else if (code <= 0x7FF) {
+      bytes += 2
+    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      var next = text.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4
+        i++
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+// Incrementally frame unbuffered text chunks into newline-delimited lines while
+// enforcing a hard UTF-8 byte cap on each line BEFORE concatenating past the cap.
+function consumeBoundedLineChunk(state, chunk, maxLineBytes) {
+  var cap = maxLineBytes > 0 ? maxLineBytes : MAX_WATCH_LINE_BYTES
+  var curBuf = state && typeof state.buffer === "string" ? state.buffer : ""
+  var curBytes = state && typeof state.bytes === "number" && isFinite(state.bytes) ? state.bytes : utf8ByteLength(curBuf)
+  var text = String(chunk === undefined || chunk === null ? "" : chunk)
+
+  if (curBytes > cap) return { exceeded: true, lines: [], buffer: "", bytes: 0 }
+  if (!text) return { exceeded: false, lines: [], buffer: curBuf, bytes: curBytes }
+
+  var lines = []
+  var pos = 0
+  while (pos < text.length) {
+    var nl = text.indexOf("\n", pos)
+    if (nl === -1) {
+      var tail = text.slice(pos)
+      var tailBytes = utf8ByteLength(tail)
+      if (curBytes + tailBytes > cap) {
+        return { exceeded: true, lines: [], buffer: "", bytes: 0 }
+      }
+      curBuf += tail
+      curBytes += tailBytes
+      break
+    }
+
+    var seg = text.slice(pos, nl)
+    var segBytes = utf8ByteLength(seg)
+    if (curBytes + segBytes > cap) {
+      return { exceeded: true, lines: [], buffer: "", bytes: 0 }
+    }
+    var line = curBuf + seg
+    if (line.length > 0 && line.charCodeAt(line.length - 1) === 13) {
+      line = line.slice(0, -1)
+    }
+    lines.push(line)
+    curBuf = ""
+    curBytes = 0
+    pos = nl + 1
+  }
+
+  return { exceeded: false, lines: lines, buffer: curBuf, bytes: curBytes }
+}
+
 function parseJson(raw) {
   var text = String(raw === undefined || raw === null ? "" : raw)
-  if (text.length > MAX_JSON_BYTES) return { ok: false, error: "Response exceeded size limit", value: null }
+  if (text.length > MAX_JSON_BYTES || utf8ByteLength(text) > MAX_JSON_BYTES) {
+    return { ok: false, error: "Response exceeded size limit", value: null }
+  }
   var trimmed = text.trim()
   if (!trimmed) return { ok: false, error: "Empty response", value: null }
   try {
@@ -336,7 +415,7 @@ function heyCalendarHex(colorName, fallbackHex) {
 function parseWatchLine(line) {
   var trimmed = String(line === undefined || line === null ? "" : line).trim()
   if (!trimmed || trimmed.charAt(0) !== "{") return null
-  if (trimmed.length > 65536) return null
+  if (trimmed.length > MAX_WATCH_LINE_BYTES || utf8ByteLength(trimmed) > MAX_WATCH_LINE_BYTES) return null
   var parsed = parseJson(trimmed)
   if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") return null
   var change = cleanText(parsed.value.change || "", 40)
@@ -404,12 +483,22 @@ if (typeof module !== "undefined") {
   module.exports = {
     HEY_MARKER_RED: HEY_MARKER_RED,
     HEY_CALENDAR_COLORS: HEY_CALENDAR_COLORS,
+    MAX_JSON_BYTES: MAX_JSON_BYTES,
+    MAX_WEEK_STDOUT_BYTES: MAX_WEEK_STDOUT_BYTES,
+    MAX_PROBE_STDOUT_BYTES: MAX_PROBE_STDOUT_BYTES,
+    MAX_STDERR_BYTES: MAX_STDERR_BYTES,
+    MAX_WATCH_LINE_BYTES: MAX_WATCH_LINE_BYTES,
+    MAX_WATCH_WINDOW_BYTES: MAX_WATCH_WINDOW_BYTES,
+    MAX_WATCH_STDERR_LINE_BYTES: MAX_WATCH_STDERR_LINE_BYTES,
+    MAX_WATCH_STDERR_WINDOW_BYTES: MAX_WATCH_STDERR_WINDOW_BYTES,
     MAX_CACHED_WEEKS: MAX_CACHED_WEEKS,
     isDateKey: isDateKey,
     addDaysToKey: addDaysToKey,
     cleanText: cleanText,
     neutralizeMarkup: neutralizeMarkup,
     safeDisplayText: safeDisplayText,
+    utf8ByteLength: utf8ByteLength,
+    consumeBoundedLineChunk: consumeBoundedLineChunk,
     parseAuthStatus: parseAuthStatus,
     weekAnchorsForGrid: weekAnchorsForGrid,
     eventDateKeys: eventDateKeys,

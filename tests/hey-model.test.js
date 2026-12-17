@@ -207,3 +207,70 @@ test("pruneWeekCache keeps cache size bounded", () => {
   assert.deepEqual(nextOrder, ["c", "d"])
   assert.deepEqual(Object.keys(cache).sort(), ["c", "d"])
 })
+
+test("utf8ByteLength matches Buffer.byteLength across ASCII, accented, CJK, and emoji text", () => {
+  const samples = [
+    "",
+    "hello world",
+    "Café — résumé",
+    "日本語カレンダー",
+    "🎉 Launch Party 🚀"
+  ]
+  for (const s of samples) {
+    assert.equal(HeyModel.utf8ByteLength(s), Buffer.byteLength(s, "utf8"))
+  }
+})
+
+test("consumeBoundedLineChunk frames split chunks and rejects oversized lines before unbounded buffering", () => {
+  let state = { buffer: "", bytes: 0 }
+
+  let res = HeyModel.consumeBoundedLineChunk(state, '{"change":"rea', 64)
+  assert.equal(res.exceeded, false)
+  assert.deepEqual(res.lines, [])
+  assert.equal(res.buffer, '{"change":"rea')
+  assert.equal(res.bytes, 14)
+
+  state = { buffer: res.buffer, bytes: res.bytes }
+  res = HeyModel.consumeBoundedLineChunk(state, 'dy"}\r\n{"change":"recording_updated"}\n{"par', 64)
+  assert.equal(res.exceeded, false)
+  assert.deepEqual(res.lines, ['{"change":"ready"}', '{"change":"recording_updated"}'])
+  assert.equal(res.buffer, '{"par')
+  assert.equal(res.bytes, 5)
+
+  // Oversized partial line without any newline must abort immediately and clear buffer.
+  state = { buffer: res.buffer, bytes: res.bytes }
+  res = HeyModel.consumeBoundedLineChunk(state, "x".repeat(60), 64)
+  assert.equal(res.exceeded, true)
+  assert.deepEqual(res.lines, [])
+  assert.equal(res.buffer, "")
+  assert.equal(res.bytes, 0)
+
+  // Multi-byte UTF-8 characters are counted by UTF-8 bytes, not UTF-16 code units.
+  const multibyte = "é".repeat(17) // 34 UTF-8 bytes, 17 JS chars
+  res = HeyModel.consumeBoundedLineChunk({ buffer: "", bytes: 0 }, multibyte, 32)
+  assert.equal(res.exceeded, true)
+  assert.equal(res.buffer, "")
+  assert.equal(res.bytes, 0)
+
+  // Oversized completed line with newline also aborts.
+  res = HeyModel.consumeBoundedLineChunk({ buffer: "", bytes: 0 }, "a".repeat(65) + "\n", 64)
+  assert.equal(res.exceeded, true)
+  assert.deepEqual(res.lines, [])
+})
+
+test("parseWeekEvents and parseWatchLine enforce UTF-8 byte limits", () => {
+  // Multi-byte JSON exceeding MAX_JSON_BYTES in UTF-8 bytes even if char length is smaller.
+  const bigTitle = "—".repeat(Math.floor(HeyModel.MAX_JSON_BYTES / 3) + 10)
+  const oversizedWeek = JSON.stringify({ ok: true, data: [{ id: 1, title: bigTitle, starts_at: "2026-12-15T10:00:00Z" }] })
+  assert.ok(Buffer.byteLength(oversizedWeek, "utf8") > HeyModel.MAX_JSON_BYTES)
+  assert.ok(oversizedWeek.length < HeyModel.MAX_JSON_BYTES)
+  const res = HeyModel.parseWeekEvents(oversizedWeek)
+  assert.equal(res.ok, false)
+  assert.match(res.error, /size limit/i)
+
+  const oversizedWatch = JSON.stringify({
+    change: "recording_updated",
+    pad: "—".repeat(Math.floor(HeyModel.MAX_WATCH_LINE_BYTES / 3) + 10)
+  })
+  assert.equal(HeyModel.parseWatchLine(oversizedWatch), null)
+})

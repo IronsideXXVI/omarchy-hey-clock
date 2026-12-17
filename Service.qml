@@ -42,12 +42,18 @@ Item {
 
   property string _probeStdout: ""
   property string _probeStderr: ""
+  property bool _probeLimitExceeded: false
+  property string _probeLimitError: ""
   property bool _watchStopping: false
   property string _watchLastStderr: ""
   property int _watchRestartMs: 0
   property double _watchStartedAtMs: 0
   property double _watchWindowStartMs: 0
   property int _watchEventCount: 0
+  property int _watchWindowBytes: 0
+  property int _watchStderrWindowBytes: 0
+  property var _watchStdoutState: ({ buffer: "", bytes: 0 })
+  property var _watchStderrState: ({ buffer: "", bytes: 0 })
   property bool _watchRateLimited: false
 
   readonly property int refreshIntervalMs: 15 * 60 * 1000
@@ -94,6 +100,8 @@ Item {
     if (probeProcess.running) return
     _probeStdout = ""
     _probeStderr = ""
+    _probeLimitExceeded = false
+    _probeLimitError = ""
     probeProcess.running = true
   }
 
@@ -216,11 +224,13 @@ Item {
     loading = anyRunning || _fetchQueue.length > 0
   }
 
-  function handleWorkerDone(anchorKey, gen, exitCode, stdout, stderr) {
+  function handleWorkerDone(anchorKey, gen, exitCode, stdout, stderr, limitError) {
     delete _inFlight[anchorKey]
 
     if (gen === _generation) {
-      if (exitCode === 0) {
+      if (limitError) {
+        lastError = HeyModel.cleanText(limitError, 140)
+      } else if (exitCode === 0) {
         var parsed = HeyModel.parseWeekEvents(stdout)
         if (parsed.ok) {
           _weekCache[anchorKey] = parsed.events
@@ -248,8 +258,15 @@ Item {
     dispatchWorkers()
   }
 
-  function finishProbe(exitCode, stdout, stderr) {
+  function finishProbe(exitCode, stdout, stderr, limitError) {
     probed = true
+    if (limitError) {
+      installed = true
+      authenticated = false
+      lastError = HeyModel.cleanText(limitError, 140)
+      stopWatch()
+      return
+    }
     var text = String(stdout || "").trim()
     if (text === "missing") {
       installed = false
@@ -282,12 +299,40 @@ Item {
     scheduleMissingAnchors(_activeAnchors)
   }
 
+  function resetWatchBuffers() {
+    _watchStdoutState = ({ buffer: "", bytes: 0 })
+    _watchStderrState = ({ buffer: "", bytes: 0 })
+  }
+
+  function resetWatchWindowIfNeeded(now) {
+    if (_watchWindowStartMs <= 0 || now - _watchWindowStartMs >= watchEventWindowMs) {
+      _watchWindowStartMs = now
+      _watchEventCount = 0
+      _watchWindowBytes = 0
+      _watchStderrWindowBytes = 0
+    }
+  }
+
+  function abortWatchForLimit() {
+    _watchRateLimited = true
+    resetWatchBuffers()
+    liveConnected = false
+    watchDebounce.stop()
+    if (watchProcess.running) watchProcess.running = false
+    calendarSyncFollowup.restart()
+  }
+
   function startWatch(isRetry) {
     if (!active || !liveUpdatesEnabled || !installed || !authenticated) return
     if (watchProcess.running) return
     _watchStopping = false
     _watchRateLimited = false
     _watchLastStderr = ""
+    _watchWindowStartMs = 0
+    _watchEventCount = 0
+    _watchWindowBytes = 0
+    _watchStderrWindowBytes = 0
+    resetWatchBuffers()
     _watchStartedAtMs = Date.now()
     if (!isRetry) _watchRestartMs = 0
     watchProcess.command = [
@@ -303,25 +348,64 @@ Item {
     watchRestartTimer.stop()
     watchDebounce.stop()
     liveConnected = false
+    resetWatchBuffers()
     if (watchProcess.running) {
       _watchStopping = true
       watchProcess.running = false
     }
   }
 
-  function handleWatchLine(line) {
-    var now = Date.now()
-    if (_watchWindowStartMs <= 0 || now - _watchWindowStartMs >= watchEventWindowMs) {
-      _watchWindowStartMs = now
-      _watchEventCount = 0
+  function handleWatchStdoutChunk(chunk) {
+    if (_watchStopping || _watchRateLimited) return
+    resetWatchWindowIfNeeded(Date.now())
+    _watchWindowBytes += HeyModel.utf8ByteLength(chunk)
+    if (_watchWindowBytes > HeyModel.MAX_WATCH_WINDOW_BYTES) {
+      abortWatchForLimit()
+      return
     }
+
+    var framed = HeyModel.consumeBoundedLineChunk(_watchStdoutState, chunk, HeyModel.MAX_WATCH_LINE_BYTES)
+    if (framed.exceeded) {
+      abortWatchForLimit()
+      return
+    }
+    _watchStdoutState = ({ buffer: framed.buffer, bytes: framed.bytes })
+    for (var i = 0; i < framed.lines.length; i++) {
+      handleWatchLine(framed.lines[i])
+      if (_watchStopping || _watchRateLimited) return
+    }
+  }
+
+  function handleWatchStderrChunk(chunk) {
+    if (_watchStopping || _watchRateLimited) return
+    resetWatchWindowIfNeeded(Date.now())
+    _watchStderrWindowBytes += HeyModel.utf8ByteLength(chunk)
+    if (_watchStderrWindowBytes > HeyModel.MAX_WATCH_STDERR_WINDOW_BYTES) {
+      abortWatchForLimit()
+      return
+    }
+
+    var framed = HeyModel.consumeBoundedLineChunk(_watchStderrState, chunk, HeyModel.MAX_WATCH_STDERR_LINE_BYTES)
+    if (framed.exceeded) {
+      abortWatchForLimit()
+      return
+    }
+    _watchStderrState = ({ buffer: framed.buffer, bytes: framed.bytes })
+    for (var i = 0; i < framed.lines.length; i++) {
+      var cleaned = HeyModel.cleanText(framed.lines[i], 180)
+      if (cleaned) _watchLastStderr = cleaned
+    }
+    if (framed.lines.length === 0 && framed.buffer) {
+      var partial = HeyModel.cleanText(framed.buffer.slice(0, 256), 180)
+      if (partial) _watchLastStderr = partial
+    }
+  }
+
+  function handleWatchLine(line) {
+    resetWatchWindowIfNeeded(Date.now())
     _watchEventCount++
     if (_watchEventCount > watchEventLimit) {
-      _watchRateLimited = true
-      liveConnected = false
-      watchDebounce.stop()
-      if (watchProcess.running) watchProcess.running = false
-      calendarSyncFollowup.restart()
+      abortWatchForLimit()
       return
     }
 
@@ -346,6 +430,7 @@ Item {
   function handleWatchExited(exitCode) {
     liveConnected = false
     watchDebounce.stop()
+    resetWatchBuffers()
     if (_watchStopping) {
       _watchStopping = false
       return
@@ -398,48 +483,82 @@ Item {
   }
 
   // Probe whether `hey` is installed and signed in without touching the network.
+  // Both stdout and stderr are capped at the pipe boundary and monitored while
+  // reading so an oversized response cannot exhaust shell memory.
   Process {
     id: probeProcess
     running: false
     command: [
       "bash", "-c",
-      "command -v hey >/dev/null 2>&1 || { printf missing; exit 0; }; HEY_NONINTERACTIVE=1 timeout 10 hey auth status --json"
+      'set -o pipefail; command -v hey >/dev/null 2>&1 || { printf missing; exit 0; }; { { timeout --kill-after=2 10 env HEY_NONINTERACTIVE=1 hey auth status --json 3>&- | head -c "$1" >&3; } 2>&1 | head -c "$2" >&2 3>&-; } 3>&1',
+      "hey-clock-probe",
+      String(HeyModel.MAX_PROBE_STDOUT_BYTES + 1),
+      String(HeyModel.MAX_STDERR_BYTES + 1)
     ]
     stdout: StdioCollector {
       id: probeStdout
-      waitForEnd: true
-      onStreamFinished: root._probeStdout = text
+      waitForEnd: false
+      onDataChanged: {
+        if (!root._probeLimitExceeded && (data ? data.byteLength : 0) > HeyModel.MAX_PROBE_STDOUT_BYTES) {
+          root._probeLimitExceeded = true
+          root._probeLimitError = "HEY status response exceeded size limit"
+          probeProcess.running = false
+        }
+      }
+      onStreamFinished: {
+        if (!root._probeLimitExceeded) root._probeStdout = text
+      }
     }
     stderr: StdioCollector {
       id: probeStderr
-      waitForEnd: true
-      onStreamFinished: root._probeStderr = text
+      waitForEnd: false
+      onDataChanged: {
+        if (!root._probeLimitExceeded && (data ? data.byteLength : 0) > HeyModel.MAX_STDERR_BYTES) {
+          root._probeLimitExceeded = true
+          root._probeLimitError = "HEY status error output exceeded size limit"
+          probeProcess.running = false
+        }
+      }
+      onStreamFinished: {
+        if (!root._probeLimitExceeded) root._probeStderr = text
+      }
     }
     onExited: function(exitCode) {
-      root.finishProbe(
-        exitCode,
-        String(probeStdout.text || root._probeStdout || ""),
-        String(probeStderr.text || root._probeStderr || "")
-      )
+      var outBytes = probeStdout.data ? probeStdout.data.byteLength : 0
+      var errBytes = probeStderr.data ? probeStderr.data.byteLength : 0
+      var outExceeded = outBytes > HeyModel.MAX_PROBE_STDOUT_BYTES
+      var errExceeded = errBytes > HeyModel.MAX_STDERR_BYTES
+      var limitError = root._probeLimitError
+        || (outExceeded ? "HEY status response exceeded size limit" : "")
+        || (errExceeded ? "HEY status error output exceeded size limit" : "")
+      var outText = limitError ? "" : String(probeStdout.text || root._probeStdout || "")
+      var errText = limitError ? "" : String(probeStderr.text || root._probeStderr || "")
+      root._probeStdout = ""
+      root._probeStderr = ""
+      root.finishProbe(exitCode, outText, errText, limitError)
     }
   }
 
   // Live websocket subscription to HEY Calendar changes.
+  // Reads raw unbuffered chunks (splitMarker: "") so oversized or newline-free
+  // output is bounded in bytes before line assembly or JSON parsing.
   Process {
     id: watchProcess
     running: false
     command: []
     stdout: SplitParser {
-      onRead: function(data) { root.handleWatchLine(data) }
+      splitMarker: ""
+      onRead: function(chunk) { root.handleWatchStdoutChunk(chunk) }
     }
     stderr: SplitParser {
-      onRead: function(data) { root._watchLastStderr = HeyModel.cleanText(data, 180) }
+      splitMarker: ""
+      onRead: function(chunk) { root.handleWatchStderrChunk(chunk) }
     }
     onExited: function(exitCode) { root.handleWatchExited(exitCode) }
   }
 
   // Bounded 4-worker pool to fetch visible week windows in parallel without
-  // shell interpolation or unbounded subprocess spawning.
+  // shell interpolation or unbounded subprocess buffering.
   Repeater {
     id: workerPool
     model: 4
@@ -451,16 +570,27 @@ Item {
       property int currentGen: 0
       property string outBuf: ""
       property string errBuf: ""
+      property bool stdoutLimitExceeded: false
+      property bool stderrLimitExceeded: false
 
       function startFetch(anchorKey, gen) {
+        if (!HeyModel.isDateKey(anchorKey)) {
+          root.handleWorkerDone(anchorKey, gen, 1, "", "Invalid week date key", "")
+          return
+        }
         currentAnchor = anchorKey
         currentGen = gen
         outBuf = ""
         errBuf = ""
+        stdoutLimitExceeded = false
+        stderrLimitExceeded = false
         workerProc.command = [
-          "timeout", "15",
-          "env", "HEY_NONINTERACTIVE=1",
-          "hey", "event", "week", anchorKey, "--all", "--json"
+          "bash", "-c",
+          'set -o pipefail; { { timeout --kill-after=2 15 env HEY_NONINTERACTIVE=1 hey event week "$1" --all --json 3>&- | head -c "$2" >&3; } 2>&1 | head -c "$3" >&2 3>&-; } 3>&1',
+          "hey-clock-week",
+          anchorKey,
+          String(HeyModel.MAX_WEEK_STDOUT_BYTES + 1),
+          String(HeyModel.MAX_STDERR_BYTES + 1)
         ]
         workerProc.running = true
       }
@@ -471,21 +601,53 @@ Item {
         command: []
         stdout: StdioCollector {
           id: workerStdout
-          waitForEnd: true
-          onStreamFinished: workerItem.outBuf = text
+          waitForEnd: false
+          onDataChanged: {
+            if (!workerItem.stdoutLimitExceeded && (data ? data.byteLength : 0) > HeyModel.MAX_WEEK_STDOUT_BYTES) {
+              workerItem.stdoutLimitExceeded = true
+              workerProc.running = false
+            }
+          }
+          onStreamFinished: {
+            if (!workerItem.stdoutLimitExceeded && !workerItem.stderrLimitExceeded) {
+              workerItem.outBuf = text
+            }
+          }
         }
         stderr: StdioCollector {
           id: workerStderr
-          waitForEnd: true
-          onStreamFinished: workerItem.errBuf = text
+          waitForEnd: false
+          onDataChanged: {
+            if (!workerItem.stderrLimitExceeded && (data ? data.byteLength : 0) > HeyModel.MAX_STDERR_BYTES) {
+              workerItem.stderrLimitExceeded = true
+              workerProc.running = false
+            }
+          }
+          onStreamFinished: {
+            if (!workerItem.stdoutLimitExceeded && !workerItem.stderrLimitExceeded) {
+              workerItem.errBuf = text
+            }
+          }
         }
         onExited: function(exitCode) {
+          var outBytes = workerStdout.data ? workerStdout.data.byteLength : 0
+          var errBytes = workerStderr.data ? workerStderr.data.byteLength : 0
+          var outExceeded = workerItem.stdoutLimitExceeded || outBytes > HeyModel.MAX_WEEK_STDOUT_BYTES
+          var errExceeded = workerItem.stderrLimitExceeded || errBytes > HeyModel.MAX_STDERR_BYTES
+          var limitError = outExceeded
+            ? "HEY week response exceeded size limit"
+            : (errExceeded ? "HEY error output exceeded size limit" : "")
+          var outText = limitError ? "" : String(workerStdout.text || workerItem.outBuf || "")
+          var errText = limitError ? "" : String(workerStderr.text || workerItem.errBuf || "")
+          workerItem.outBuf = ""
+          workerItem.errBuf = ""
           root.handleWorkerDone(
             workerItem.currentAnchor,
             workerItem.currentGen,
             exitCode,
-            String(workerStdout.text || workerItem.outBuf || ""),
-            String(workerStderr.text || workerItem.errBuf || "")
+            outText,
+            errText,
+            limitError
           )
         }
       }
